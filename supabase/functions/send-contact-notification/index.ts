@@ -14,6 +14,7 @@ import {
   ctaButton,
   footer,
 } from "../_shared/email-templates.ts";
+import { rateLimit } from "../_shared/ratelimit.ts";
 
 const resend = new Resend(Deno.env.get("RESEND_API_KEY"));
 
@@ -39,13 +40,55 @@ const esc = (s: string) =>
 
 const bold = (s: string) => `<strong style="color:#f1f5f9;">${s}</strong>`;
 
+// Hardening: strict input caps to kill the relay/bombing abuse.
+function validate(p: ContactNotification): string | null {
+  if (typeof p.name !== "string" || p.name.trim().length === 0 || p.name.length > 120) {
+    return "name must be a non-empty string (max 120 chars)";
+  }
+  if (typeof p.email !== "string" || p.email.length > 254 ||
+      !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(p.email)) {
+    return "invalid email address";
+  }
+  if (typeof p.message !== "string" || p.message.trim().length === 0 || p.message.length > 5000) {
+    return "message must be a non-empty string (max 5000 chars)";
+  }
+  if (p.conversationSummary !== undefined &&
+      (typeof p.conversationSummary !== "string" || p.conversationSummary.length > 2000)) {
+    return "conversationSummary must be a string (max 2000 chars)";
+  }
+  return null;
+}
+
 const handler = async (req: Request): Promise<Response> => {
   if (req.method === "OPTIONS") {
     return new Response(null, { headers: corsHeaders });
   }
 
   try {
+    // Hardening: per-IP rate limit (3/min burst, 30/hour sustained)
+    const rl = await rateLimit(req, { max: 3, windowMs: 60_000 });
+    if (!rl.ok) {
+      return new Response(JSON.stringify({ error: "Rate limit exceeded. Please wait a moment." }), {
+        status: 429,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+    const rlHour = await rateLimit(req, { max: 30, windowMs: 3_600_000 });
+    if (!rlHour.ok) {
+      return new Response(JSON.stringify({ error: "Daily contact limit reached." }), {
+        status: 429,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
     const { name, email, message, conversationSummary }: ContactNotification = await req.json();
+    const err = validate({ name, email, message, conversationSummary });
+    if (err) {
+      return new Response(JSON.stringify({ error: err }), {
+        status: 400,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
 
     const safeName = esc(name);
     const safeEmail = esc(email);

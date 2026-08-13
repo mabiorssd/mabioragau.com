@@ -1,9 +1,38 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
+import { rateLimit } from "../_shared/ratelimit.ts";
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
 };
+
+const MAX_MESSAGES = 50;
+const MAX_MSG_CHARS = 4_000;
+const MAX_TOTAL_CHARS = 20_000;
+
+// Hardening: strict message validation — kills cost-abuse & oversized prompts
+function validateMessages(messages: unknown): { ok: boolean; error?: string; clean?: any[] } {
+  if (!Array.isArray(messages) || messages.length === 0 || messages.length > MAX_MESSAGES) {
+    return { ok: false, error: `messages must be an array of 1-${MAX_MESSAGES} items` };
+  }
+  const clean: any[] = [];
+  let total = 0;
+  for (const m of messages) {
+    if (!m || typeof m !== "object") return { ok: false, error: "invalid message entry" };
+    const role = (m as any).role;
+    const content = (m as any).content;
+    if (role !== "user" && role !== "assistant" && role !== "system") {
+      return { ok: false, error: "invalid message role" };
+    }
+    if (typeof content !== "string" || content.length === 0 || content.length > MAX_MSG_CHARS) {
+      return { ok: false, error: `message content must be a string (max ${MAX_MSG_CHARS} chars)` };
+    }
+    total += content.length;
+    if (total > MAX_TOTAL_CHARS) return { ok: false, error: "total message size too large" };
+    clean.push({ role, content });
+  }
+  return { ok: true, clean };
+}
 
 serve(async (req) => {
   if (req.method === 'OPTIONS') {
@@ -11,11 +40,34 @@ serve(async (req) => {
   }
 
   try {
-    const { messages } = await req.json();
+    // Hardening: per-IP rate limit (5/min burst, 40/hour sustained)
+    const rl = await rateLimit(req, { max: 5, windowMs: 60_000 });
+    if (!rl.ok) {
+      return new Response(JSON.stringify({ error: "Rate limit exceeded. Please try again later." }), {
+        status: 429,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+    const rlHour = await rateLimit(req, { max: 40, windowMs: 3_600_000 });
+    if (!rlHour.ok) {
+      return new Response(JSON.stringify({ error: "Hourly chat limit reached." }), {
+        status: 429,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
+    const body = await req.json();
+    const check = validateMessages(body.messages);
+    if (!check.ok) {
+      return new Response(JSON.stringify({ error: check.error }), {
+        status: 400,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
     const LOVABLE_API_KEY = Deno.env.get("LOVABLE_API_KEY");
-    
+
     if (!LOVABLE_API_KEY) {
-      throw new Error("LOVABLE_API_KEY is not configured");
+      throw new Error("AI gateway key is not configured");
     }
 
     const response = await fetch("https://ai.gateway.lovable.dev/v1/chat/completions", {
@@ -27,8 +79,8 @@ serve(async (req) => {
       body: JSON.stringify({
         model: "google/gemini-2.5-flash",
         messages: [
-          { 
-            role: "system", 
+          {
+            role: "system",
             content: `You are Mabior's AI Security Assistant - an expert, friendly, and highly knowledgeable cybersecurity advisor.
 
 Your personality:
@@ -56,11 +108,13 @@ Response guidelines:
 - Stay current with cybersecurity trends and best practices
 - Be security-conscious and never provide information that could be used maliciously
 
-Remember: You represent Mabior Agau, a respected ethical hacker and cybersecurity researcher. Maintain professionalism while being genuinely helpful and engaging.` 
+Remember: You represent Mabior Agau, a respected ethical hacker and cybersecurity researcher. Maintain professionalism while being genuinely helpful and engaging.`
           },
-          ...messages,
+          ...check.clean,
         ],
         stream: true,
+        // Hardening: bound output length to cap per-request cost
+        max_tokens: 1024,
       }),
     });
 

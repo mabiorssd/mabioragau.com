@@ -126,7 +126,7 @@ export const AIChatbot = () => {
   };
 
   const streamChat = async (userMessage: string) => {
-    const supabaseUrl = "https://zrvzcsdxbhzwfabvndbo.supabase.co";
+    const supabaseUrl = import.meta.env.VITE_SUPABASE_URL as string;
     const url = `${supabaseUrl}/functions/v1/ai-contact-chat`;
     abortRef.current = new AbortController();
     setIsTyping(true);
@@ -155,7 +155,7 @@ export const AIChatbot = () => {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        Authorization: `Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InpyenZjc2R4Ymh6d2ZhYnZuZGJvIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NDI3Mzk3NzgsImV4cCI6MjA1ODMxNTc3OH0.cRXvyVW6q5A0TdFPpzNt7J0npFJ8tRUUYrXmM8m07BU`,
+                Authorization: `Bearer ${import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY}`,,
       },
       body: JSON.stringify({
         messages: [...recent, { role: "user", content: userMessage }],

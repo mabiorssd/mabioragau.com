@@ -1,4 +1,5 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
+import { rateLimit } from "../_shared/ratelimit.ts";
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -11,7 +12,20 @@ serve(async (req) => {
   }
 
   try {
+    // Hardening: per-IP rate limit
+    const rl = await rateLimit(req, { max: 3, windowMs: 60_000 });
+    if (!rl.ok) {
+      return new Response(JSON.stringify({ error: "Rate limit exceeded. Please try again later." }), {
+        status: 429,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
     const { prompt } = await req.json();
+    // Hardening: prompt validation
+    if (typeof prompt !== "string" || prompt.trim().length < 5 || prompt.length > 2000) {
+      throw new Error("prompt must be a string (5-2000 chars)");
+    }
     const LOVABLE_API_KEY = Deno.env.get("LOVABLE_API_KEY");
     
     if (!LOVABLE_API_KEY) {

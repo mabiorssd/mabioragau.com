@@ -1,10 +1,19 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.47.7';
+import { rateLimit } from "../_shared/ratelimit.ts";
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
 };
+
+// Hardening: cap AI analysis to once per 10 minutes per instance.
+let lastAnalysisAt = 0;
+const ANALYSIS_MIN_INTERVAL_MS = 10 * 60_000;
+
+function validateInput(v: unknown, maxLen: number): string {
+  return typeof v === "string" ? v.slice(0, maxLen) : "";
+}
 
 serve(async (req) => {
   if (req.method === 'OPTIONS') {
@@ -12,16 +21,28 @@ serve(async (req) => {
   }
 
   try {
+    // Hardening: per-IP rate limit (10/min) — kills DB-flood + LLM-cost abuse
+    const rl = await rateLimit(req, { max: 10, windowMs: 60_000 });
+    if (!rl.ok) {
+      return new Response(JSON.stringify({ error: "Rate limit exceeded" }), {
+        status: 429,
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
+    }
+
     const supabaseClient = createClient(
       Deno.env.get('SUPABASE_URL') ?? '',
       Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ''
     );
 
-    const { page, referrer, userAgent } = await req.json();
+    const body = await req.json().catch(() => ({}));
+    const page = validateInput(body.page, 500);
+    const referrer = validateInput(body.referrer, 500);
+    const userAgent = validateInput(body.userAgent, 300);
 
     // Get visitor IP and location
-    const ip = req.headers.get('x-forwarded-for')?.split(',')[0] || 
-               req.headers.get('x-real-ip') || 
+    const ip = req.headers.get('x-forwarded-for')?.split(',')[0] ||
+               req.headers.get('x-real-ip') ||
                'unknown';
 
     // Store visitor data
@@ -42,10 +63,14 @@ serve(async (req) => {
       throw error;
     }
 
-    // Trigger AI analysis in background (non-blocking)
-    EdgeRuntime.waitUntil(
-      analyzeVisitorPattern(supabaseClient, data.id)
-    );
+    // Hardening: throttle the AI analysis trigger (once / 10 min per instance)
+    const now = Date.now();
+    if (now - lastAnalysisAt >= ANALYSIS_MIN_INTERVAL_MS) {
+      lastAnalysisAt = now;
+      EdgeRuntime.waitUntil(
+        analyzeVisitorPattern(supabaseClient, data.id)
+      );
+    }
 
     return new Response(
       JSON.stringify({ success: true, visitId: data.id }),

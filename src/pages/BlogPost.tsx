@@ -21,6 +21,7 @@ const BlogPost = () => {
   const { data: post, isLoading, error } = useQuery({
     queryKey: ["blog-post", slug],
     queryFn: async () => {
+      if (!slug) throw new Error("Missing blog post slug");
       const { data, error } = await supabase
         .from("blog_posts")
         .select("*")

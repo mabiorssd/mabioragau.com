@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
+import type { Tables } from "@/integrations/supabase/types";
 import { useQuery } from "@tanstack/react-query";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -18,7 +19,7 @@ import { ContactMessageModal } from "./ContactMessageModal";
 export const ContactSubmissions = () => {
   const { toast } = useToast();
   const [isUpdating, setIsUpdating] = useState(false);
-  const [selectedMessage, setSelectedMessage] = useState(null);
+  const [selectedMessage, setSelectedMessage] = useState<Tables<"contact_submissions"> | null>(null);
 
   const { data: submissions, isLoading, refetch } = useQuery({
     queryKey: ["contact-submissions"],
